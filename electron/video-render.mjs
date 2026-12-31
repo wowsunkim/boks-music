@@ -73,7 +73,11 @@ export async function renderPlaylistVideo({tracks,options:input,outputPath,overw
   const streamPath=path.join(work,'visual.h264'),rawVideo=path.join(work,'visual.mp4');
   const report=await renderCanvasVideo({scene:template.scene,width:options.width,height:options.height,fps:options.fps,frames:cycleFrames,tracks:prepared,options,analysisFiles:prepared.map(t=>t.analysisFile),artFiles:prepared.map(t=>t.artPath||null),backgroundFile:backgroundPath||null,streamPath},{signal,log,onProgress:value=>onProgress({stage:'GPU 영상 렌더링 중',progress:8+Math.max(0,Math.min(1,value.framesRendered/value.totalFrames))*80,framesRendered:value.framesRendered,totalFrames:value.totalFrames,fps:options.fps})});
   const encoder={encoder:'webcodecs-h264',hardware:!!report.hardware};
-  await run([...common,'-f','h264','-framerate',String(options.fps),'-i',streamPath,'-c:v','copy','-an',rawVideo]);await rm(streamPath,{force:true});
+  // Apple's encoder counts pictures by 1 (picture order count) without declaring it, so FFmpeg derives times from the
+  // raw stream that make the video a third of its length. Frames arrive in display order (no B-frames), so each one
+  // gets its time from its number.
+  const frameTimes=process.platform==='darwin'?['-bsf:v',`setts=ts=N/(${options.fps}*TB):duration=1/(${options.fps}*TB)`]:[];
+  await run([...common,'-f','h264','-framerate',String(options.fps),'-i',streamPath,'-c:v','copy',...frameTimes,'-an',rawVideo]);await rm(streamPath,{force:true});
   // The repeated part is video alone: AAC priming must never determine the visual repeat period.
   await run([...common,'-i',rawVideo,'-map','0:v:0','-c:v','copy','-an',cycle]);await rm(rawVideo,{force:true});
   signal?.throwIfAborted();onProgress({stage:options.repeat>1?'반복 영상과 원본 음악 결합 중':'영상 파일 저장 중',progress:94});
