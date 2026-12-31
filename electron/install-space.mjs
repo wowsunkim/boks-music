@@ -3,14 +3,18 @@
 import {stat,readdir} from 'node:fs/promises';import path from 'node:path';
 import {nativeCatalog,modelChoices} from './model-catalog.mjs';
 import {macosCatalog,macModelChoices} from './macos-model-catalog.mjs';
-import {aceCatalog,aceRoots} from './ace-catalog.mjs';
+import {aceCatalog,aceCatalogFor,aceRoots} from './ace-catalog.mjs';
 import {readAceReceipt} from './ace-engine.mjs';
 import {inspectCoverParts} from './cover-score.mjs';
 import {activeNative,NATIVE_VERSION} from './native-runtime.mjs';
 
 // GB while installing (measured sizes rounded up: Stem 18.6, lyric runtime 14.7 and models 5.5, yue2.cpp with its
 // archives, SheetSage2 and MERT 3.2 (covers of both engines), VAE 0.5, ACE Music 5.9 plus its package downloads, and models 8.6).
-export const PART_GB=Object.freeze({cover:4,vae:1,stems:19,lyricRuntime:15,lyricModels:6,aceRuntime:aceCatalog.requiredDiskGB-10,aceModels:10});
+export const PART_GB=Object.freeze({cover:4,vae:1,stems:19,lyricRuntime:15,lyricModels:6,aceRuntime:aceCatalogFor('win32').requiredDiskGB-10,aceModels:10});
+// The part of each row above that is model files: it goes to the model drive when models are kept apart (model-storage.mjs).
+const MODEL_PART_GB=Object.freeze({cover:3,vae:1,stems:2,lyricRuntime:0,lyricModels:6});
+// Apple silicon has no CUDA libraries: measured 2.2 (Stem programs, package cache included), 1.3 (its models), 1.6 and 5.5.
+const MAC_PART_GB=Object.freeze({...PART_GB,stems:5,lyricRuntime:2});
 const size=async file=>{try{const info=await stat(file);return info.isFile()?info.size:0;}catch{return 0;}};
 const every=async files=>(await Promise.all(files.map(size))).every(bytes=>bytes>0);
 
@@ -25,7 +29,10 @@ export async function inspectInstalledParts(settings,{lyric,platform=process.pla
   }else if(platform==='darwin'){
     // Each Mac configuration keeps its own copy of the VAE and the transcriber beside its model.
     for(const choice of macModelChoices){const asset=macosCatalog.models.find(model=>model.filename===choice.backbone);if(await size(path.join(gguf,'audio-cpp',choice.id,choice.backbone))===asset.bytes)models.push(choice.id);}
-    cover=vae=(await readdir(path.join(root,'runtimes',`${platform}-${arch}`)).catch(()=>[])).includes('audio-cpp-'+macosCatalog.runtime.version)&&models.length>0;
+    vae=(await readdir(path.join(root,'runtimes',`${platform}-${arch}`)).catch(()=>[])).includes('audio-cpp-'+macosCatalog.runtime.version)&&models.length>0;
+    // A music-only install has no transcriber.
+    const transcriber=macosCatalog.models.find(model=>model.role==='transcriber');
+    cover=vae&&await every(models.map(id=>path.join(gguf,'audio-cpp',id,transcriber.filename)));
   }
   const stems=!!settings.stemPython&&await every([settings.stemPython,...['model_bs_roformer_ep_317_sdr_12.9755.ckpt','BS-Rofo-SW-Fixed.ckpt','BS-Rofo-SW-Fixed.yaml'].map(name=>path.join(root,'stems',name))]);
   const ace=aceRoots(root),aceReady=(await readAceReceipt(root))?.status==='installed',folders=await readdir(ace.models).catch(()=>[]);
@@ -37,9 +44,11 @@ function total(rows,checked){
   const missing=rows.filter(row=>!row.present);
   // One line per name: the lyric runtime and its models are one thing to the user.
   const items=[];for(const {label,gb} of missing){const item=items.find(row=>row.label===label);if(item)item.gb+=gb;else items.push({label,gb});}
-  return {checked,requiredGB:missing.reduce((sum,row)=>sum+row.gb,0),items,present:[...new Set(rows.map(row=>row.label))].filter(label=>!items.some(item=>item.label===label))};
+  return {checked,requiredGB:missing.reduce((sum,row)=>sum+row.gb,0),modelGB:missing.reduce((sum,row)=>sum+(row.modelGB||0),0),items,present:[...new Set(rows.map(row=>row.label))].filter(label=>!items.some(item=>item.label===label))};
 }
-const shared=parts=>[{label:'Stem',gb:PART_GB.stems,present:parts?.stems},{label:'가사 분석',gb:PART_GB.lyricRuntime,present:parts?.lyricRuntime},{label:'가사 분석',gb:PART_GB.lyricModels,present:parts?.lyricModels}];
+const shared=(parts,sizes=PART_GB)=>[{label:'Stem',gb:sizes.stems,modelGB:MODEL_PART_GB.stems,present:parts?.stems},{label:'가사 분석',gb:sizes.lyricRuntime,present:parts?.lyricRuntime},{label:'가사 분석',gb:sizes.lyricModels,modelGB:MODEL_PART_GB.lyricModels,present:parts?.lyricModels}];
 // Installing another YuE2 model brings the current server; a model already installed keeps the version it has.
-export const yue2Space=(model,parts)=>total([{label:'YuE2 모델',gb:model.modelGB,present:parts?.models.includes(model.id)},{label:'실행 엔진 · Cover',gb:PART_GB.cover,present:parts?.native||(parts?.cover&&parts.models.includes(model.id))},{label:'실행 엔진 · Cover',gb:PART_GB.vae,present:parts?.vae},...shared(parts)],!!parts);
-export const aceSpace=parts=>total([{label:'ACE Music 모델',gb:PART_GB.aceModels,present:parts?.aceModels},{label:'실행 환경',gb:PART_GB.aceRuntime,present:parts?.aceRuntime},{label:'Cover 분석',gb:PART_GB.cover,present:parts?.cover},...shared(parts)],!!parts);
+export const yue2Space=(model,parts,platform=process.platform)=>total([{label:'YuE2 모델',gb:model.modelGB,modelGB:model.modelGB,present:parts?.models.includes(model.id)},{label:'실행 엔진 · Cover',gb:PART_GB.cover,modelGB:MODEL_PART_GB.cover,present:parts?.native||(parts?.cover&&parts.models.includes(model.id))},{label:'실행 엔진 · Cover',gb:PART_GB.vae,modelGB:MODEL_PART_GB.vae,present:parts?.vae},...shared(parts,platform==='darwin'?MAC_PART_GB:PART_GB)],!!parts);
+// On a Mac ACE Music makes songs only: Cover, Stem and the lyric analysis come with the YuE2 install.
+const macAceSpace=parts=>{const {modelGB,runtimeGB}=aceCatalogFor('darwin');return total([{label:'ACE Music 모델',gb:modelGB,modelGB,present:parts?.aceModels},{label:'실행 환경',gb:runtimeGB,present:parts?.aceRuntime}],!!parts);};
+export const aceSpace=(parts,platform=process.platform)=>platform==='darwin'?macAceSpace(parts):total([{label:'ACE Music 모델',gb:PART_GB.aceModels,present:parts?.aceModels},{label:'실행 환경',gb:PART_GB.aceRuntime,present:parts?.aceRuntime},{label:'Cover 분석',gb:PART_GB.cover,present:parts?.cover},...shared(parts)],!!parts);

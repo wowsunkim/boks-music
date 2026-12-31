@@ -5,8 +5,9 @@ export const engineRegistry = Object.freeze([
   {id:'audio-cpp-yue2',role:'music',name:'YuE2 / audio.cpp Metal',adapter:'audio-cpp',platforms:['darwin']},
   {id:'audio-cpp-sheetsage2',role:'cover',name:'SheetSage2 / audio.cpp Metal',adapter:'audio-cpp',platforms:['darwin']},
   // An optional second music engine, installed on its own (electron/ace-installer.mjs); never the default.
-  {id:'ace-music',role:'music',name:'ACE Music V1 Flash',adapter:'ace',platforms:['win32'],optional:true},
+  {id:'ace-music',role:'music',name:'ACE Music V1 Flash',adapter:'ace',platforms:['win32','darwin'],optional:true},
   // Covers by ACE Music: SheetSage2 writes the source's score, ACE sings it (electron/cover-score.mjs).
+  // Windows only: that analysis runs in yue-server, which the Mac install does not have.
   {id:'ace-cover',role:'cover',name:'ACE Music V1 Flash (SheetSage2)',adapter:'ace',platforms:['win32'],optional:true},
   {id:'bs-roformer',role:'stems',name:'BS-RoFormer',adapter:'python'}
 ]);

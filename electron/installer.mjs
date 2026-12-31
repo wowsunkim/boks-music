@@ -95,9 +95,9 @@ export async function installCoverParts({modelPath,engineDirectory,context}){
   await ensureCoverTokenizer(modelPath,{signal,onProgress});
   if(!await inspectCoverParts(modelPath))throw new Error('Cover 구성을 설치하지 못했습니다. 다시 시도하세요.');
 }
-export async function installRuntime({option,settings,engineDirectory,signal,onProgress=()=>{},log=()=>{}}){
+export async function installRuntime({option,scope,settings,engineDirectory,signal,onProgress=()=>{},log=()=>{}}){
   if(!option?.supported)throw new Error(option?.reason||'알 수 없는 모델 구성입니다.');
-  if(process.platform==='darwin')return installMacRuntime({option,settings,engineDirectory,signal,onProgress,log});
+  if(process.platform==='darwin')return installMacRuntime({option,scope,settings,engineDirectory,signal,onProgress,log});
   if(process.platform!=='win32'||process.arch!=='x64')throw new Error('현재 OS/아키텍처용 설치 구성이 없습니다.');
   const choice=modelChoices.find(m=>m.id===option.id);if(!choice)throw new Error('등록되지 않은 모델입니다.');
   const root=path.join(settings.modelPath,'runtimes'),bundle=path.join(root,choice.id);

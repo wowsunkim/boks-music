@@ -42,7 +42,7 @@ import {JobQueue} from './queue.mjs';
 import {presets} from './presets.mjs';
 import {inspectSystem,engineStates,clearEngineProbes,runEngine,installedEngineChoices,selectedEngineState,engineProblem} from './engine.mjs';
 import {releaseAce,readAceReceipt,sweepAceSongs,setAceSessionRoot,setAceSessionKeeper,retakeAce,fitSamples,renderAceScore,aceSessionReady,removeAceSessions,wavSamples} from './ace-engine.mjs';
-import {defaultEngineSelection} from './engine-registry.mjs';
+import {defaultEngineSelection,enginesForPlatform} from './engine-registry.mjs';
 import {abcPrefixAt,systemStarts,mapBar,mergeScores,limit as limitAudio,writeWav24,sectionRanges,sameSections,copyPassage,keptBar,spliceAudio,scoreBars} from './retake.mjs';
 import {aceInstallOption,installAce} from './ace-installer.mjs';
 import {aceCatalog} from './ace-catalog.mjs';
@@ -56,6 +56,7 @@ import {resolveAgents} from './agent-selection.mjs';
 import {cleanManualArtPrompt} from './art-prompt.mjs';
 import {resolveDataRoot,installedRoots,dataPaths,clearTempFolder} from './data-root.mjs';
 import {relocateRoots} from './relocate.mjs';
+import {inspectModelStorage,moveModelStorage,storageProblem} from './model-storage.mjs';
 import {parseScore,scoreMidi,scorePath,extractReplayScore,warpScore,withAccompaniment,staffAbc} from './score.mjs';
 import {decodeForClean,runPython} from './mastering-clean.mjs';
 
@@ -89,6 +90,8 @@ app.setPath('userData',dataRoot);app.setPath('sessionData',appPaths.chromium);
 for(const key of ['TEMP','TMP','TMPDIR'])process.env[key]=appPaths.temp;
 // NVIDIA's compiled kernels too (otherwise %APPDATA%\NVIDIA); ACE Music keeps its own folder.
 process.env.CUDA_CACHE_PATH=path.join(enginePackages,'cache','cuda');
+// Python would write its compiled files beside the engine scripts, inside the signed Mac app, and break its signature.
+if(process.platform==='darwin')process.env.PYTHONPYCACHEPREFIX=path.join(enginePackages,'cache','python');
 app.setAppUserModelId('com.boksajang.boksmusic');
 const ownsInstance=app.requestSingleInstanceLock();
 if(!ownsInstance)app.quit();
@@ -229,21 +232,24 @@ const media=(id,type='audio',file='')=>`boks-media://track/${id}/${type}${file?`
 // What the installs find on disk already (null until first checked): the space shown and required counts the rest.
 let installedParts=null;
 const inspectParts=async settings=>inspectInstalledParts(settings,{lyric:await inspectLyricRuntime({packageRoot:settings.modelPath})});
-const policySettings=()=>({...store.data.settings,installedParts,installedModelIds:Object.keys(installs).filter(id=>installs[id]?.status==='installed')});
+// Where the model files are (another drive on macOS): refreshed with the engine states and before every engine job.
+let modelStorage={external:false,path:'',connected:true,freeGB:null},movingModels=false;
+const refreshModelStorage=async()=>modelStorage=await inspectModelStorage(store.data.settings.modelPath);
+const policySettings=()=>({...store.data.settings,modelStorage,installedParts,installedModelIds:Object.keys(installs).filter(id=>installs[id]?.status==='installed')});
 // ACE Music: the hardware check before the install button and its state.
-const aceInstallation=()=>{const row=engines.find(e=>e.engineId==='ace-music');return {...aceInstallOption(system,{installed:!!row?.installed,parts:installedParts,modelPath:store.data.settings.modelPath}),ready:!!row?.available,status:row?.status||'not-installed',message:row?.message||''};};
+const aceInstallation=()=>{const row=engines.find(e=>e.engineId==='ace-music');return {...aceInstallOption(system,{installed:!!row?.installed,parts:installedParts,modelPath:store.data.settings.modelPath,storage:modelStorage}),ready:!!row?.available,status:row?.status||'not-installed',message:row?.message||''};};
 // A YuE2 install or model switch keeps ACE Music as the music engine when the user chose it and it is ready.
 function keepOptionalMusic(settings,previous={}){for(const [role,id] of [['music','ace-music'],['cover','ace-cover']])if(previous[role]===id&&engines.find(e=>e.engineId===id)?.available)settings.engineSelection={...settings.engineSelection,[role]:id};}
 // A song made again from a cover is still a cover of the same source.
 const versionKind=t=>t.kind==='cover'?{kind:'cover',...(t.parentId?{parentId:t.parentId}:{})}:{kind:'song'};
-const options=()=>installationOptions(system,policySettings()).map(x=>{const active=path.basename(store.data.settings.backbonePath||'')===x.backbone;let status=installs[x.id]?.status||x.status;if(status==='installed'&&active&&engines.some(e=>e.status==='not-installed'))status='repair-needed';return {...x,active,status};});
+const options=()=>installationOptions(system,policySettings()).map(x=>{const active=path.basename(store.data.settings.backbonePath||'')===x.backbone;let status=installs[x.id]?.status||x.status;if(status==='installed'&&active&&engines.some(e=>e.status==='not-installed'))status='repair-needed';if(installs[x.id]?.status==='installed'&&installs[x.id].result?.installScope==='music')status='music-only';return {...x,active,status};});
 // Timing of the current lyrics carried over to new lyrics (timing that belonged to older lyrics is dropped).
 function timingAfterLyrics(t,lyrics,options){const current=t.lyricTiming?.cues?.length&&t.lyricTiming.lyricsHash===hashLyrics(t.lyrics||'')?t.lyricTiming:null;return {current,...(current?remapLyricTiming(current,lyrics,options):{timing:undefined,kept:0,changed:0,added:0,removed:0})};}
 // A song's score: its own, or — for a mastered copy — the score of the song it was mastered from.
 const scoreOf=t=>{for(let row=t,n=0;row&&n<6;row=row.masteringFromId?store.data.tracks.find(x=>x.id===row.masteringFromId):null,n++)if(row.scoreFile)return row.scoreFile;return '';};
 const visibleTrack=t=>({...t,...(scoreOf(t)?{hasScore:true}:{}),...(()=>{const timing=lyricTimingState(t);return timing.state?{lyricState:timing.state,lyricReview:timing.review}:{};})(),...(()=>{if(t.kind==='stem'||!String(t.lyrics||'').trim())return {};const lines=lyricLines(t.lyrics);const support=lines.length?lyricAlignmentSupport({lines,duration:Number(t.duration)}):{supported:true};return support.supported?{}:{lyricAutoReason:support.reason};})(),...(t.kind==='stem'?{stemName:stemLabel(t.audioPath),stemMode:t.metadata?.stemMode||'two'}:{}),...(t.kind==='mastered'&&!t.originKind?{originKind:originKind(t)}:{}),audioUrl:media(t.id),artUrl:t.artPath?media(t.id,'art',t.artPath):undefined});
 const recommendationState=()=>{const result=installationRecommendation(system,policySettings());return {...result,installed:result.optionId===recommendedInstallation.optionId&&recommendedInstallation.installed};};
-const snapshot=()=>({...store.data,host:{platform:process.platform,arch:process.arch},projects:store.data.projects.filter(row=>!row.deletedAt),presets:[...presets,...store.data.customPresets],videos:store.data.videos.map(row=>({...row,videoUrl:'boks-media://video/'+row.id})),tracks:store.data.tracks.filter(t=>!t.trashedAt).map(visibleTrack),trash:store.data.tracks.filter(t=>t.trashedAt).map(visibleTrack),jobs:store.data.jobs.map(({request,...j})=>({...j,projectId:request?.projectId,...(request?.trackId?{trackId:request.trackId}:{}),...(j.type==='retake'?{retake:{mode:request?.mode,startBar:request?.startBar,endBar:request?.endBar??null,targets:request?.targets||[],what:request?.what||''}}:{}),...(request?.playlistId?{playlistId:request.playlistId,trackCount:request.trackIds?.length||0,...(j.type==='video'?{videoOptions:pickVideoOptions(request.options),videoTitle:request.title,videoBrand:request.options?.brand,videoTrackIds:request.trackIds}:{})}:{})})),system,engines,lyricInstallation,videoInstallation,localImage,installOptions:options(),nativeUpdate:nativeUpdate(store.data.settings),aceInstallation:aceInstallation(),installedEngines:installedEngineChoices(engines),installationRecommendation:recommendationState(),codexModels,codexError,codexStatus,codexUsage,codexAccess:codexBilling.pending?{state:'checking'}:codexBilling,...(relocation?{relocation}:{}),claudeStatus,claudeUsage:claudeUsageView(),claudeModels,agents:agentState()});
+const snapshot=()=>({...store.data,host:{platform:process.platform,arch:process.arch},projects:store.data.projects.filter(row=>!row.deletedAt),presets:[...presets,...store.data.customPresets],videos:store.data.videos.map(row=>({...row,videoUrl:'boks-media://video/'+row.id})),tracks:store.data.tracks.filter(t=>!t.trashedAt).map(visibleTrack),trash:store.data.tracks.filter(t=>t.trashedAt).map(visibleTrack),jobs:store.data.jobs.map(({request,...j})=>({...j,projectId:request?.projectId,...(request?.trackId?{trackId:request.trackId}:{}),...(j.type==='retake'?{retake:{mode:request?.mode,startBar:request?.startBar,endBar:request?.endBar??null,targets:request?.targets||[],what:request?.what||''}}:{}),...(request?.playlistId?{playlistId:request.playlistId,trackCount:request.trackIds?.length||0,...(j.type==='video'?{videoOptions:pickVideoOptions(request.options),videoTitle:request.title,videoBrand:request.options?.brand,videoTrackIds:request.trackIds}:{})}:{})})),system,modelStorage,engines,lyricInstallation,videoInstallation,localImage,installOptions:options(),nativeUpdate:nativeUpdate(store.data.settings),aceInstallation:aceInstallation(),installedEngines:installedEngineChoices(engines),installationRecommendation:recommendationState(),codexModels,codexError,codexStatus,codexUsage,codexAccess:codexBilling.pending?{state:'checking'}:codexBilling,...(relocation?{relocation}:{}),claudeStatus,claudeUsage:claudeUsageView(),claudeModels,agents:agentState()});
 // Codex counts as usable only after its login has been confirmed as a ChatGPT subscription.
 const codexAgentStatus=()=>codexStatus.state!=='installed'?codexStatus:codexBilling.pending?{...codexStatus,state:'checking'}:{...codexStatus,usable:codexBilling.usable,...(codexBilling.message?{message:codexBilling.message}:{})};
 let localImage={families:[],installed:[],engineInstalled:false,recommendedId:null,checked:false};
@@ -339,6 +345,7 @@ async function videoRendererState(){
 let engineRefresh=0,loggedStemCheck='';
 async function refreshEngines(){
   const generation=++engineRefresh,settings=store.data.settings;
+  await refreshModelStorage();
   void refreshLocalImage();
   const nextEngines=await engineStates(settings,runner),nextInstalls=await readInstalls(settings.modelPath);
   const nextLyric=await inspectLyricRuntime({packageRoot:settings.modelPath}),nextVideo=await videoRendererState();
@@ -387,7 +394,7 @@ async function retakeState(t,abc,aligned){
     let reason='';
     if(!await aceSessionReady(store.data.settings.modelPath,record)&&!(t.retakeFromId&&versionGain(t)))reason=t.retakeFromId?'이 버전은 음량 기록이 없어 구간을 다시 만들 수 없습니다.':'이 곡은 구간 다시 만들기 기능이 생기기 전에 만든 곡이라 구간을 고를 수 없습니다. ACE Music으로 새로 만든 곡부터 됩니다.';
     else if(!engine?.available)reason=engine?.message||'ACE Music이 설치되어 있지 않습니다.';
-    else if(!aligned)reason='악보와 음원의 시간을 맞추지 못해 구간을 정확히 고를 수 없습니다.';
+    else if(!aligned)reason=store.data.settings.stemPython?'악보와 음원의 시간을 맞추지 못해 구간을 정확히 고를 수 없습니다.':'구간을 고르려면 악보와 음원의 시간을 맞추는 Stem 실행 환경이 필요합니다. 환경설정에서 YuE2의 나머지 구성을 설치하세요.';
     let starts=[],sections=[];try{starts=systemStarts(abc).filter(bar=>bar<bars);sections=sectionRanges(abc);}catch{}
     return {engine:'ace',available:!reason,reason,bars,starts,sections,...(await copyState(t,abc,engine,aligned)),...(t.retakeFromId&&store.data.tracks.some(row=>row.id===t.retakeFromId&&!row.trashedAt)?{sourceId:t.retakeFromId}:{})};
   }
@@ -802,8 +809,11 @@ function videoSongs(list,trackIds){
   if(trackIds!==undefined&&(!Array.isArray(trackIds)||!trackIds.length||trackIds.some(id=>!list.trackIds.includes(id))))throw Error('영상으로 만들 곡을 플레이리스트에서 다시 선택하세요.');
   const chosen=trackIds&&new Set(trackIds);return list.trackIds.filter(id=>!chosen||chosen.has(id)).map(id=>store.data.tracks.find(t=>t.id===id&&!t.trashedAt&&t.kind!=='stem')).filter(Boolean);
 }
+// Jobs that read no model file run without the model drive.
+const MODEL_FREE_JOBS=new Set(['video','mastering','youtubeExtract','youtubeImport','lyrics','instrumentalPlan']);
 async function runJob(job,signal,onProgress){
   const request=job.request;
+  if(!MODEL_FREE_JOBS.has(job.type)&&!(job.type==='albumArt'&&request.settings?.imageEngine!=='local')){const problem=storageProblem(await refreshModelStorage());if(problem)throw new Error(problem);}
   if(request.operation==='video'){
     let result,row;
     try{
@@ -839,8 +849,8 @@ async function runJob(job,signal,onProgress){
     const option=installationOptions(await inspectSystem(request.settings.modelPath),{...request.settings,installedParts}).find(x=>x.id===request.optionId);
     const receipt=installs[request.optionId];
     const existing=await recommendedBundleInstalled({option,receipt,settings:request.settings,runner});
-    const result=existing?receipt.result:await installRuntime({option,settings:request.settings,engineDirectory:path.dirname(runner),signal,onProgress,log:message=>log(message,job.id)});
-    await ensureLyricRuntime({packageRoot:request.settings.modelPath,engineDirectory:path.dirname(runner)},{signal,onProgress,log:message=>log(message,job.id)});
+    const result=existing?receipt.result:await installRuntime({option,scope:request.scope,settings:request.settings,engineDirectory:path.dirname(runner),signal,onProgress,log:message=>log(message,job.id)});
+    if(request.scope!=='music')await ensureLyricRuntime({packageRoot:request.settings.modelPath,engineDirectory:path.dirname(runner)},{signal,onProgress,log:message=>log(message,job.id)});
     await store.mutate(d=>{const previous=d.settings.engineSelection;for(const key of ['runtimePlatform','runtimeArch','musicBackend','nativeBackend','nativeExecutable','audioCppModelRoot','backbonePath','vaePath','transcriberPath','stemPython','stemDevice','stemModel','ffmpegPath','engineSelection'])if(result[key])d.settings[key]=result[key];d.settings.installedModelId=request.optionId;keepOptionalMusic(d.settings,previous);});
     clearEngineProbes();await refreshEngines();return result;
   }
@@ -853,16 +863,17 @@ async function runJob(job,signal,onProgress){
   }
   if(request.operation==='aceInstall'){
     installedParts=await inspectParts(request.settings);
-    const option=aceInstallOption(await inspectSystem(request.settings.modelPath),{installed:false,parts:installedParts,modelPath:request.settings.modelPath});
+    const option=aceInstallOption(await inspectSystem(request.settings.modelPath),{installed:false,parts:installedParts,modelPath:request.settings.modelPath,storage:await inspectModelStorage(request.settings.modelPath)});
     if(!option.supported)throw new Error(option.reason);
     // Only parts beside ACE Music are missing: the engine itself is left as it is.
     option.ready=installedParts.aceRuntime&&installedParts.aceModels&&!!engines.find(e=>e.engineId==='ace-music')?.available;
     const result=await installAce({option,settings:request.settings,engineDirectory:path.dirname(runner),signal,onProgress,log:message=>log(message,job.id)});
-    await ensureLyricRuntime({packageRoot:request.settings.modelPath,engineDirectory:path.dirname(runner)},{signal,onProgress,log:message=>log(message,job.id)});
+    // On a Mac ACE Music is installed for songs alone; the lyric analysis comes with the full YuE2 install.
+    if(process.platform!=='darwin')await ensureLyricRuntime({packageRoot:request.settings.modelPath,engineDirectory:path.dirname(runner)},{signal,onProgress,log:message=>log(message,job.id)});
     // The engine just installed makes songs and covers from now on (사용할 엔진 switches back); adding missing parts
     // beside a working YuE2 keeps the choice. The Stem runtime settings come along when there
     // were none yet.
-    await store.mutate(d=>{for(const [key,value] of Object.entries(result.settings||{}))if(!d.settings[key])d.settings[key]=value;const keeps=role=>option.ready&&!!engines.find(e=>e.id===role&&!e.optional)?.available;d.settings.engineSelection={...d.settings.engineSelection,...(keeps('music')?{}:{music:'ace-music'}),...(keeps('cover')?{}:{cover:'ace-cover'})};});
+    await store.mutate(d=>{for(const [key,value] of Object.entries(result.settings||{}))if(!d.settings[key])d.settings[key]=value;const keeps=role=>option.ready&&!!engines.find(e=>e.id===role&&!e.optional)?.available;d.settings.engineSelection={...d.settings.engineSelection,...(keeps('music')?{}:{music:'ace-music'}),...(keeps('cover')||!enginesForPlatform().some(e=>e.id==='ace-cover')?{}:{cover:'ace-cover'})};});
     clearEngineProbes();await refreshEngines();return {installed:true};
   }
   if(request.operation==='imageInstall'){
@@ -1286,6 +1297,16 @@ const actions={
   bootstrap:async()=>snapshot(),
   trackWaveform:async p=>{const row=track(p.id);return audioWaveform(row.audioPath,{ffmpegPath:store.data.settings.ffmpegPath,cacheDirectory:path.join(app.getPath('userData'),'waveform-cache')});},
   stemWaveform:async p=>{const row=track(p.id);if(row.kind!=='stem')throw new Error('Stem 음원을 선택하세요.');return stemWaveform(row.audioPath);},
+  // macOS: the model files alone may live on another drive (model-storage.mjs). target 'default' brings them back.
+  moveModels:async p=>{
+    if(!isMac)throw new Error('모델 저장 위치 변경은 macOS에서 지원합니다.');
+    let target=null;
+    if(p.target!=='default'){const picked=await dialog.showOpenDialog(window,{title:'모델 저장 폴더 선택 (예: 외장 SSD)',defaultPath:modelStorage.external&&modelStorage.connected?modelStorage.path:'/Volumes',properties:['openDirectory','createDirectory']});if(picked.canceled||!picked.filePaths?.[0])return {cancelled:true};target=picked.filePaths[0];}
+    if(queue.processing||movingModels)throw new Error('진행 중인 작업이 끝난 후 모델 저장 위치를 바꾸세요.');
+    movingModels=true;
+    try{modelStorage=await moveModelStorage(store.data.settings.modelPath,target);}finally{movingModels=false;}
+    clearEngineProbes();await refreshEngines();notify();return modelStorage;
+  },
   pickProjectFolder:async()=>{const result=await dialog.showOpenDialog(window,{title:'프로젝트 저장 폴더 선택',defaultPath:store.data.settings.projectPath,properties:['openDirectory','createDirectory']});if(result.canceled||!result.filePaths?.[0])return null;const selected=result.filePaths[0];if(!path.isAbsolute(selected)||(await stat(selected)).isDirectory()!==true)throw new Error('올바른 프로젝트 폴더를 선택하세요.');return selected;},
   copyText:async p=>{if(typeof p.text!=='string'||p.text.length>200000)throw new Error('복사할 텍스트가 올바르지 않습니다.');clipboard.writeText(p.text);return true;},
   createProject:async p=>{const name=requiredString(p.name,'프로젝트 이름',100);const projectId=id();const directory=path.join(store.data.settings.projectPath,projectId);await ensureSpace(directory,0);const item={id:projectId,name,directory,createdAt:new Date().toISOString(),draft:{}};await store.mutate(d=>d.projects.push(item));notify();return item;},
@@ -1538,7 +1559,7 @@ const actions={
     const [job]=await queue.add([{operation:'imageInstall',variantId:row.id,title:`앨범아트 모델 설치 · ${row.familyName} ${row.quant}`,settings:{...store.data.settings}}]);return {jobId:job.id};
   },
   installAce:async()=>{
-    [system,installedParts]=await Promise.all([inspectSystem(store.data.settings.modelPath),inspectParts(store.data.settings)]);const option=aceInstallOption(system,{installed:false,parts:installedParts,modelPath:store.data.settings.modelPath});if(!option.supported)throw new Error(option.reason);
+    [system,installedParts]=await Promise.all([inspectSystem(store.data.settings.modelPath),inspectParts(store.data.settings)]);const option=aceInstallOption(system,{installed:false,parts:installedParts,modelPath:store.data.settings.modelPath,storage:await inspectModelStorage(store.data.settings.modelPath)});if(!option.supported)throw new Error(option.reason);
     if(queue.processing)throw new Error('진행 중인 작업이 끝난 후 ACE Music을 설치하세요.');
     if(store.data.jobs.some(j=>['running','queued'].includes(j.status)&&INSTALL_JOBS.includes(j.type)))throw new Error('다른 설치가 대기 중이거나 진행 중입니다.');
     const [job]=await queue.add([{operation:'aceInstall',title:`ACE Music V1 Flash ${aceCatalog.version} 설치`,settings:{...store.data.settings}}]);return {jobId:job.id};
@@ -1550,7 +1571,7 @@ const actions={
     const [job]=await queue.add([{operation:'nativeUpdate',title:`실행 엔진 업데이트 · yue2.cpp ${update.to}`,settings:{...store.data.settings}}]);return {jobId:job.id};
   },
   openAceMusic:async()=>{await shell.openExternal(aceCatalog.link);},
-  installModel:async p=>{[system,installedParts]=await Promise.all([inspectSystem(store.data.settings.modelPath),inspectParts(store.data.settings)]);const option=installationOptions(system,policySettings()).find(x=>x.id===p.id);if(!option)throw new Error('알 수 없는 설치 옵션입니다.');if(!option.supported)throw new Error(option.reason);if(queue.processing)throw new Error('진행 중인 작업이 끝난 후 모델을 변경하세요.');const receipt=installs[p.id];if(receipt?.status==='installed'&&receipt.result){const ready=await recommendedBundleInstalled({option,receipt,settings:store.data.settings,runner});if(ready&&(await inspectLyricRuntime({packageRoot:store.data.settings.modelPath})).ready){await store.mutate(d=>{const previous=d.settings.engineSelection;Object.assign(d.settings,receipt.result);d.settings.installedModelId=p.id;d.settings.modelPath=enginePackages;keepOptionalMusic(d.settings,previous);});await refreshEngines();return {activated:true};}}if(store.data.jobs.some(j=>['running','queued'].includes(j.status)&&j.type==='install'))throw new Error('모델 설치가 이미 대기 중이거나 진행 중입니다.');return queue.add([{operation:'install',optionId:p.id,title:option.name+' 설치',settings:{...store.data.settings}}]);}
+  installModel:async p=>{[system,installedParts]=await Promise.all([inspectSystem(store.data.settings.modelPath),inspectParts(store.data.settings)]);const option=installationOptions(system,policySettings()).find(x=>x.id===p.id);if(!option)throw new Error('알 수 없는 설치 옵션입니다.');const musicOnly=p.scope==='music'&&!!option.musicOnly,plan=musicOnly?option.musicOnly:option;if(!plan.supported)throw new Error(plan.reason);if(queue.processing)throw new Error('진행 중인 작업이 끝난 후 모델을 변경하세요.');const receipt=installs[p.id];if(receipt?.status==='installed'&&receipt.result){const ready=await recommendedBundleInstalled({option,receipt,settings:store.data.settings,runner});if(ready&&(await inspectLyricRuntime({packageRoot:store.data.settings.modelPath})).ready){await store.mutate(d=>{const previous=d.settings.engineSelection;Object.assign(d.settings,receipt.result);d.settings.installedModelId=p.id;d.settings.modelPath=enginePackages;keepOptionalMusic(d.settings,previous);});await refreshEngines();return {activated:true};}}if(store.data.jobs.some(j=>['running','queued'].includes(j.status)&&j.type==='install'))throw new Error('모델 설치가 이미 대기 중이거나 진행 중입니다.');return queue.add([{operation:'install',optionId:p.id,...(musicOnly?{scope:'music'}:{}),title:option.name+(musicOnly?' 음악 생성 설치':' 설치'),settings:{...store.data.settings}}]);}
 };
 function trusted(event){return !!window&&!window.isDestroyed()&&event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame;}
 
@@ -1634,7 +1655,7 @@ try{
   // ACE Music generation records (구간 다시 만들기) belong to the songs: kept in the data folder while a song refers to one.
   setAceSessionRoot(appPaths.aceSessions);setAceSessionKeeper(()=>new Set(store.data.tracks.map(row=>row.metadata?.ace?.session).filter(Boolean)));
   await sweepAceSongs(store.data.settings.modelPath).catch(error=>log(error));
-  system=await inspectSystem(store.data.settings.modelPath);
+  system=await inspectSystem(store.data.settings.modelPath);await refreshModelStorage();
   youtubeImporter=createYoutubeImporter({packageRoot:store.data.settings.modelPath,sessionRoot:path.join(app.getPath('userData'),'youtube-imports'),ffmpegPath:()=>store.data.settings.ffmpegPath,nodePath:process.execPath});
   await youtubeImporter.cleanupExpired();
   // Work folders of video jobs from earlier runs (nothing runs yet at startup).
@@ -1645,7 +1666,7 @@ try{
   // Agent work runs through a CLI and never touches the GPU, so it gets its own serial lane:
   // a lyric request no longer waits behind a music generation (measured 110 s wait in the e2e).
   // Local album art uses the GPU: it waits in the engine lane with music, stems and installs.
-  queue=new JobQueue({store,run:runJob,notify,progress:sendProgress,finished:job=>job.type==='video'?undefined:removeJobFolder(job),log,lane:job=>AGENT_JOB_TYPES.has(job.type)&&!(job.type==='albumArt'&&job.request?.settings?.imageEngine==='local')?'agent':'engine'});
+  queue=new JobQueue({store,run:async(...args)=>{while(movingModels){args[1].throwIfAborted();await new Promise(resolve=>setTimeout(resolve,300));}return runJob(...args);},notify,progress:sendProgress,finished:job=>job.type==='video'?undefined:removeJobFolder(job),log,lane:job=>AGENT_JOB_TYPES.has(job.type)&&!(job.type==='albumArt'&&job.request?.settings?.imageEngine==='local')?'agent':'engine'});
   protocol.handle('boks-media',async request=>{try{const u=new URL(request.url);if(u.hostname==='video'){const row=findById(store.data.videos,u.pathname.slice(1),'영상');return await mediaResponse(row.videoPath,request);}if(u.hostname==='mastering'){const [sessionId,name]=u.pathname.slice(1).split('/');const file=cleanSession?.id===sessionId?cleanSession.file(name||''):null;if(!file)return new Response('Not found',{status:404});return await mediaResponse(file,request);}if(u.hostname==='video-background'){const file=videoBackgrounds.get(u.pathname.slice(1));if(!file)return new Response('Not found',{status:404});return await mediaResponse(file,request);}if(u.hostname!=='track')return new Response('Not found',{status:404});const [trackId,type]=u.pathname.slice(1).split('/');const t=findById(store.data.tracks,trackId,'곡');const file=type==='art'?t.artPath:t.audioPath;if(!file)return new Response('Not found',{status:404});return await mediaResponse(file,request);}catch{return new Response('Not found',{status:404});}});
   ipcMain.handle('boks:invoke',async(event,method,payload)=>{try{if(!trusted(event)||!Object.hasOwn(actions,method))throw new Error('허용되지 않은 요청입니다.');if(trashBusy&&method!=='bootstrap')throw new Error('휴지통 처리 중입니다. 잠시 후 다시 시도하세요.');return {ok:true,data:await actions[method](payload||{})};}catch(e){await log(e);return {ok:false,error:e.code==='ENOSPC'?'저장 공간이 부족합니다.':e.code==='ENOENT'?'파일을 찾을 수 없습니다. 저장 위치와 설치 상태를 확인하세요.':e.message||'작업에 실패했습니다. 상세 로그를 확인하세요.'};}});
   ipcMain.on('boks:window',(event,action)=>{if(!trusted(event))return;if(action==='minimize')window.minimize();if(action==='maximize')window.isMaximized()?window.unmaximize():window.maximize();if(action==='close')window.close();});

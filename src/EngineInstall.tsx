@@ -2,6 +2,7 @@ import { useState } from 'react';
 type Row = Record<string, any>;
 type MusicEngine = 'yue2' | 'ace';
 const ENGINE_NAMES: Record<MusicEngine, string> = { yue2: 'YuE2', ace: 'ACE Music V1 Flash' };
+const isMac = window.boks?.platform === 'darwin';
 const running = (job?: Row) => !!job && ['queued', 'running'].includes(job.status);
 
 // The music engine this PC already uses; '' on a PC without one, where the user chooses first.
@@ -22,7 +23,7 @@ function SpaceNote({ disk, free }: { disk?: Row; free?: string }) {
 }
 
 /** 음악 엔진 설치: 1. the user picks the engine, 2. the configuration that fits this PC is offered for that engine. */
-export function EngineInstall({ settings, system, engines, options, installedEngines, recommendation, ace, jobs, draft, setDraft, busy, rescan, autoInstall, install, installAce, nativeUpdate, updateNative }: { nativeUpdate?: Row | null; updateNative: () => void; settings: Row; system?: Row; engines: Row[]; options: Row[]; installedEngines: Row[]; recommendation?: Row; ace?: Row; jobs: Row[]; draft: Row; setDraft: (value: Row) => void; busy: string; rescan: () => void; autoInstall: () => void; install: (id: string) => void; installAce: () => void }) {
+export function EngineInstall({ settings, system, engines, options, installedEngines, recommendation, ace, jobs, draft, setDraft, busy, rescan, autoInstall, install, installAce, nativeUpdate, updateNative }: { nativeUpdate?: Row | null; updateNative: () => void; settings: Row; system?: Row; engines: Row[]; options: Row[]; installedEngines: Row[]; recommendation?: Row; ace?: Row; jobs: Row[]; draft: Row; setDraft: (value: Row) => void; busy: string; rescan: () => void; autoInstall: () => void; install: (id: string, scope?: string) => void; installAce: () => void }) {
   const [picked, setPicked] = useState<MusicEngine | ''>('');
   const [selectedModelId, setSelectedModelId] = useState('');
   const aceJob = jobs.find(job => job.type === 'aceInstall' && running(job)), yueJob = jobs.find(job => job.type === 'install' && running(job)), updateJob = jobs.find(job => job.type === 'nativeUpdate' && running(job));
@@ -43,9 +44,9 @@ export function EngineInstall({ settings, system, engines, options, installedEng
   const aceRest = !!ace?.ready && !!ace.disk?.checked && ace.disk.requiredGB > 0;
   const jobPill = (job: Row) => job.status === 'running' ? '설치 중' : '설치 대기';
   const choices: { id: MusicEngine; points: string[]; state: string; blocked: boolean }[] = [
-    { id: 'yue2', points: ['보컬곡 · 연주곡, 최대 5분', 'Cover 지원: 가져온 곡을 새 스타일로 다시 만들기', `${window.boks?.platform === 'darwin' ? '' : 'NVIDIA '}VRAM 6 GB 이상${hasYue2 ? '' : spaceShort(yueOption?.disk)}`],
+    { id: 'yue2', points: ['보컬곡 · 연주곡, 최대 5분', 'Cover 지원: 가져온 곡을 새 스타일로 다시 만들기', isMac ? `통합 메모리 16 GB 이상 (24 GB 이상 권장)${hasYue2 ? '' : yueOption?.musicOnly ? ` · 저장 공간: 음악 생성만 약 ${yueOption.musicOnly.requiredDiskGB} GB, 전체 약 ${yueOption.disk?.requiredGB} GB` : ''}` : `NVIDIA VRAM 6 GB 이상${hasYue2 ? '' : spaceShort(yueOption?.disk)}`],
       state: yueJob ? jobPill(yueJob) : hasYue2 ? stateLabel('yue2') : !recommendation ? '확인 중' : recommendation.available ? '설치 가능' : '설치 불가', blocked: !hasYue2 && !!recommendation && !recommendation.available },
-    { id: 'ace', points: ['보컬곡 · 연주곡, 최대 8분, 48 kHz 스테레오', 'Cover · 구간 다시 만들기 지원', `NVIDIA VRAM 8 GB 이상 (12 GB 이상 권장)${ace?.ready ? '' : spaceShort(ace?.disk)}`],
+    { id: 'ace', points: ['보컬곡 · 연주곡, 최대 8분, 48 kHz 스테레오', isMac ? `Cover는 YuE2로 만듭니다 · ${engines.some(entry => entry.id === 'stems' && entry.available) ? '구간 다시 만들기 지원' : '구간 다시 만들기는 Stem 구성까지 설치해야 켜집니다'}` : 'Cover · 구간 다시 만들기 지원', `${isMac ? '통합 메모리 24 GB 이상' : 'NVIDIA VRAM 8 GB 이상 (12 GB 이상 권장)'}${ace?.ready ? '' : spaceShort(ace?.disk)}`],
       state: aceJob ? jobPill(aceJob) : ace?.installed || ace?.ready ? stateLabel('ace') : !ace ? '확인 중' : ace.supported ? '설치 가능' : '설치 불가', blocked: !!ace && !ace.installed && !ace.supported }
   ];
   const rescanButton = <button className="secondary" disabled={!!busy} title="GPU·메모리·저장 공간을 다시 확인하고 추천 구성을 갱신합니다" onClick={rescan}>{busy === 'system' ? '사양 확인 중…' : '시스템 재검사'}</button>;
@@ -69,15 +70,16 @@ export function EngineInstall({ settings, system, engines, options, installedEng
     {!engine && <div className="engine-choice-empty"><p>위에서 음악 엔진을 고르면 이 PC에 맞는 추천 구성을 보여 드립니다.</p><div className="auto-install-actions">{rescanButton}</div></div>}
     {engine === 'yue2' && <>
       {recommendation && preview(recommendation, yueOption?.disk, recommendation.available ? '추천 구성' : '후보 구성 · 설치 불가', <button className="primary" disabled={!!busy || !!yueJob || !recommendation.available || recommendation.installed} onClick={autoInstall}>{yueJob ? jobPill(yueJob) : recommendation.installed ? '설치 완료' : '자동 설치'}</button>)}
-      {chosen === 'ace' && !recommendation?.installed && <p className="field-help">YuE2를 설치해도 음악 생성과 Cover는 ACE Music 그대로이며, 아래 사용할 엔진에서 바꿀 수 있습니다.</p>}
+      {chosen === 'ace' && !recommendation?.installed && <p className="field-help">YuE2를 설치해도 {isMac ? '음악 생성은' : '음악 생성과 Cover는'} ACE Music 그대로이며, 아래 사용할 엔진에서 바꿀 수 있습니다.</p>}
       <label className="field-label" htmlFor="model-selection">YuE2 모델 직접 선택 · 파라미터 / 정밀도</label><select id="model-selection" value={selectedModel?.id || ''} onChange={event => setSelectedModelId(event.target.value)}>{!options.length && <option value="">모델 목록 확인 중</option>}{options.map(option => <option key={option.id} value={option.id}>{option.name}{option.active ? ' · 사용 중' : option.recommended ? ' · 이 PC에 추천' : ''}</option>)}</select>
-      {selectedModel && <div className={`model-selection-status ${selectedModel.supported ? 'supported' : 'unsupported'}`} role="status"><strong>{selectedModel.supported ? selectedModel.status === 'installed' ? selectedModel.active ? '사용 중인 모델' : '설치 완료' : selectedModel.status === 'repair-needed' ? '복구 설치 필요' : '설치 가능' : '설치 불가'}</strong><p>{selectedModel.reason}</p><p>{selectedModel.description}</p>{selectedModel.experimental && <p>실제 생성 품질과 안정성은 검증 전입니다.</p>}<SpaceNote disk={selectedModel.disk} free={system?.freeSpace} /></div>}
-      <button className="primary model-install-button" disabled={!!busy || !!yueJob || !selectedModel?.supported || (selectedModel.active && selectedModel.status === 'installed')} onClick={() => selectedModel && install(selectedModel.id)}>{selectedModel?.status === 'installed' ? selectedModel.active ? '사용 중인 모델' : '이 모델 사용' : '선택한 모델과 필수 구성 설치'}</button>
+      {selectedModel && <div className={`model-selection-status ${selectedModel.supported ? 'supported' : 'unsupported'}`} role="status"><strong>{selectedModel.supported ? selectedModel.status === 'installed' ? selectedModel.active ? '사용 중인 모델' : '설치 완료' : selectedModel.status === 'music-only' ? '음악 생성만 설치됨' : selectedModel.status === 'repair-needed' ? '복구 설치 필요' : '설치 가능' : '설치 불가'}</strong><p>{selectedModel.reason}</p><p>{selectedModel.description}</p>{selectedModel.experimental && <p>실제 생성 품질과 안정성은 검증 전입니다.</p>}<SpaceNote disk={selectedModel.disk} free={system?.freeSpace} /></div>}
+      <button className="primary model-install-button" disabled={!!busy || !!yueJob || !selectedModel?.supported || (selectedModel.active && selectedModel.status === 'installed')} onClick={() => selectedModel && install(selectedModel.id)}>{selectedModel?.status === 'installed' ? selectedModel.active ? '사용 중인 모델' : '이 모델 사용' : selectedModel?.status === 'music-only' ? 'Cover · Stem · 가사 분석 추가 설치' : '선택한 모델과 필수 구성 설치'}</button>
+      {selectedModel?.musicOnly && !['installed', 'music-only'].includes(selectedModel.status) && <><button className="secondary model-install-button" disabled={!!busy || !!yueJob || !selectedModel.musicOnly.supported} onClick={() => install(selectedModel.id, 'music')}>{`음악 생성만 먼저 설치 (약 ${selectedModel.musicOnly.requiredDiskGB} GB)`}</button><p className="field-help">{selectedModel.musicOnly.reason || '보컬곡과 연주곡을 만들 수 있습니다. Cover, Stem, 가사 분석, 영상과 MP3 내보내기는 나중에 추가로 설치하세요.'}</p></>}
     </>}
     {engine === 'ace' && ace && <>
       {preview({ ...ace, available: ace.supported }, ace.disk, ace.status === 'repair-needed' ? '복구 설치 필요' : ace.supported ? '추천 구성' : '설치 불가', <button className="primary" disabled={!!busy || !!aceJob || !ace.supported || (ace.ready && !aceRest)} onClick={installAce}>{aceJob ? jobPill(aceJob) : ace.ready ? aceRest ? '나머지 구성 설치' : '설치 완료' : ace.installed ? '다시 설치' : '자동 설치'}</button>)}
       {ace.installed && !ace.ready && ace.message && <p className="job-error">{ace.message}</p>}
-      <p className="field-help">모델은 ACE Music 공식 저장소에서 이 PC로 내려받습니다.{hasYue2 && !ace.ready ? ' 설치하면 음악 생성과 Cover 엔진이 ACE Music으로 바뀌며, 아래 사용할 엔진에서 언제든 YuE2로 되돌릴 수 있습니다.' : ''}</p>
+      <p className="field-help">모델은 ACE Music 공식 저장소에서 이 PC로 내려받습니다.{hasYue2 && !ace.ready ? ` 설치하면 ${isMac ? '음악 생성' : '음악 생성과 Cover'} 엔진이 ACE Music으로 바뀌며, 아래 사용할 엔진에서 언제든 YuE2로 되돌릴 수 있습니다.` : ''}</p>
     </>}
     <div className="installed-engine-selection"><h3>사용할 엔진</h3><p className="field-help">설치된 엔진 중에서 선택합니다. 엔진이 하나이면 해당 엔진을 자동으로 사용합니다.</p><div className="runtime-paths">{[['music', '음악 생성', '음악 엔진을 먼저 설치하세요'], ['cover', 'Cover', '음악 엔진과 함께 설치됩니다'], ['stems', 'Stem', '음악 엔진과 함께 설치됩니다']].map(([role, label, empty]) => {
       const entries = installedEngines.filter(entry => entry.role === role);

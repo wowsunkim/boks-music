@@ -4,18 +4,23 @@
 // folder: music tokens, score and decoder state) stays in the app's data folder for 구간 다시 만들기 (Retake) — its raw
 // PCM (audio.f32, 38 MB per 100 s) only while the service runs; later it is rebuilt from the song's WAV. A record
 // that no song refers to any more is removed (startup, permanent deletion).
-import {spawn} from 'node:child_process';import {readFileSync} from 'node:fs';import {access,readFile,writeFile,mkdir,rm} from 'node:fs/promises';import net from 'node:net';import http from 'node:http';import path from 'node:path';
+import {spawn,execFile} from 'node:child_process';import {readFileSync} from 'node:fs';import {access,readFile,writeFile,mkdir,rm} from 'node:fs/promises';import net from 'node:net';import http from 'node:http';import path from 'node:path';
 import {aceCatalog,aceRoots,aceEnvironment,acePathProblem} from './ace-catalog.mjs';
 import {readdir,stat,rename} from 'node:fs/promises';
 import {inspectCoverParts,transcribeCover,coverScoreKnown} from './cover-score.mjs';
 import {instrumentalScore} from './instrumental-score.mjs';
 import {parseScore} from './score.mjs';
+import {inspectModelStorage,storageProblem} from './model-storage.mjs';
+import {enginesForPlatform} from './engine-registry.mjs';
 const exists=async file=>{try{await access(file);return true;}catch{return false;}};
 export async function readAceReceipt(modelPath){try{return JSON.parse(await readFile(aceRoots(modelPath).receipt,'utf8'));}catch{return null;}}
 export async function inspectAce(settings,{platform=process.platform}={}){
-  if(platform!=='win32')return {available:false,message:'ACE Music은 현재 Windows NVIDIA GPU에서 사용할 수 있습니다.'};
+  if(!enginesForPlatform(platform).some(entry=>entry.id==='ace-music'))return {available:false,message:'ACE Music은 Windows NVIDIA GPU와 Apple Silicon Mac에서 사용할 수 있습니다.'};
   const roots=aceRoots(settings.modelPath),receipt=await readAceReceipt(settings.modelPath);
   if(receipt?.status!=='installed')return {available:false,installed:false,message:'ACE Music이 설치되어 있지 않습니다.'};
+  // The models may be on a drive that is not connected: that asks for the drive, not for another install.
+  const unplugged=platform==='darwin'?storageProblem(await inspectModelStorage(settings.modelPath)):'';
+  if(unplugged)return {available:false,installed:true,status:'storage-missing',message:unplugged};
   const missing=[];
   if(!await exists(roots.executable))missing.push('실행 파일');
   if(!await exists(roots.python))missing.push('Python 환경');
@@ -34,6 +39,18 @@ export async function inspectAceCover(settings,ace){
 }
 const freePort=()=>new Promise((resolve,reject)=>{const server=net.createServer();server.unref();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const {port}=server.address();server.close(()=>resolve(port));});});
 let service=null,idleTimer=null;
+// Ended by itself or by a signal (a process killed by the system has no exit code).
+const ended=child=>child.exitCode!==null||child.signalCode!==null;
+// Ends a process and everything it started. On a Mac each is its own process group; the service's model workers are a
+// group of their own that ends with it.
+export function endTree(child){
+  if(!child.pid||ended(child))return Promise.resolve();
+  if(process.platform==='win32')return new Promise(resolve=>{const killer=spawn('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,shell:false,stdio:'ignore'});killer.on('close',resolve);killer.on('error',()=>{child.kill();resolve();});});
+  return new Promise(resolve=>{
+    const send=name=>{try{process.kill(-child.pid,name);}catch{child.kill(name);}};
+    const force=setTimeout(()=>send('SIGKILL'),8000);child.once('exit',()=>{clearTimeout(force);resolve();});send('SIGTERM');
+  });
+}
 const IDLE_MS=5*60*1000;
 // Requests to the local service go over plain HTTP with a new connection each time (no pooled keep-alive socket, no
 // global fetch): inside the Electron main process a pooled request to the service could wait forever for its answer.
@@ -122,12 +139,28 @@ export async function acePythonPath(modelPath){
 }
 // The engine's own reason for a failed start (its last error line), for the message.
 const failureOf=tail=>{const rows=tail.split(/\r?\n/).map(line=>/\|\s*(?:ERROR|CRITICAL)\s*\|[^|]*\|\s*(.+)/.exec(line)?.[1]).filter(Boolean);return (rows.find(row=>/failed to load/i.test(row))||rows.at(-1)||'').slice(0,300);};
+// Mac: an app that was killed leaves its service running with the models in the shared memory. The service's process id
+// is kept while it runs; the next start ends that process, only if it still is this engine folder's program.
+const pidFile=modelPath=>path.join(aceRoots(modelPath).root,'service.pid');
+async function endLeftover(modelPath){
+  if(process.platform!=='darwin'||service)return;
+  const pid=Number(await readFile(pidFile(modelPath),'utf8').catch(()=>''));if(!Number.isInteger(pid)||pid<=1)return;
+  const command=await new Promise(resolve=>execFile('/bin/ps',['-p',String(pid),'-o','command='],(_error,stdout)=>resolve(String(stdout||''))));
+  if(command.startsWith(aceRoots(modelPath).executable+' serve')){
+    const alive=()=>{try{process.kill(pid,0);return true;}catch{return false;}};
+    try{process.kill(pid,'SIGTERM');}catch{}
+    for(let i=0;i<80&&alive();i++)await wait(100);
+    if(alive())try{process.kill(pid,'SIGKILL');}catch{}
+  }
+  await rm(pidFile(modelPath),{force:true}).catch(()=>{});
+}
 async function startService(settings,{signal,onProgress,log}){
   const roots=aceRoots(settings.modelPath),receipt=await readAceReceipt(settings.modelPath);
   // Only a service whose model is loaded is used again; one left half-loaded is replaced.
-  if(service?.ready&&service.modelPath===settings.modelPath&&service.child.exitCode===null)return service;
+  if(service?.ready&&service.modelPath===settings.modelPath&&!ended(service.child))return service;
   await releaseAce({force:!service?.ready});
   const tooLong=acePathProblem(settings.modelPath);if(tooLong)throw new Error(tooLong);
+  await endLeftover(settings.modelPath);
   // Leftovers of an earlier run go first: temporary files and generation records no song refers to.
   await rm(roots.temp,{recursive:true,force:true}).catch(()=>{});await pruneSessions(settings.modelPath);
   // Songs of earlier versions went to the engine folder and were removed after every song: nothing there is kept.
@@ -135,11 +168,12 @@ async function startService(settings,{signal,onProgress,log}){
   await Promise.all([songsRoot(settings.modelPath),roots.temp].map(folder=>mkdir(folder,{recursive:true})));
   const port=await freePort(),base=`http://127.0.0.1:${port}`;
   const args=['serve','--models',roots.models,'--out',songsRoot(settings.modelPath),'--port',String(port),...(receipt?.serviceArgs||[])];
-  const env={...aceEnvironment(settings.modelPath),ACEMUSIC_PYTHON:roots.python,PYTHONPATH:await acePythonPath(settings.modelPath),...(receipt?.serviceEnv||{}),ACEMUSIC_HOST:base};
+  const env={...aceEnvironment(settings.modelPath),...(process.platform==='win32'?{ACEMUSIC_PYTHON:roots.python,PYTHONPATH:await acePythonPath(settings.modelPath)}:{}),...(receipt?.serviceEnv||{}),ACEMUSIC_HOST:base};
   log?.(`ACE Music 서비스 시작: ${args.join(' ')}`);
-  const child=spawn(roots.executable,args,{cwd:roots.root,env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']});
+  const child=spawn(roots.executable,args,{cwd:roots.root,env,windowsHide:true,shell:false,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});
   let tail='';const keep=data=>{tail=(tail+data).slice(-4000);};child.stdout.on('data',keep);child.stderr.on('data',keep);
   const exited=new Promise(resolve=>child.once('exit',code=>resolve(code)));child.once('error',error=>keep(String(error.message)));
+  if(process.platform==='darwin'&&child.pid)await writeFile(pidFile(settings.modelPath),String(child.pid)).catch(()=>{});
   service={child,port,base,modelPath:settings.modelPath,exited,busy:false,tail:()=>tail};
   // Loading takes minutes (vLLM warm-up); the queue already shows the elapsed time.
   onProgress?.({stage:'ACE Music 모델 로드 및 음악 생성 중'});
@@ -147,7 +181,7 @@ async function startService(settings,{signal,onProgress,log}){
   // Cancelled or failed while loading: the service goes at once, it would keep the GPU memory otherwise.
   try{for(;;){
     if(signal?.aborted){await releaseAce();throw new Error('작업이 취소되었습니다.');}
-    if(child.exitCode!==null){const output=tail.trim().split(/\r?\n/).slice(-3).join(' ');service=null;throw new Error(`ACE Music 서비스가 시작되지 못했습니다.${output?' '+output:''}`);}
+    if(ended(child)){const output=tail.trim().split(/\r?\n/).slice(-3).join(' ');service=null;throw new Error(`ACE Music 서비스가 시작되지 못했습니다.${output?' '+output:''}`);}
     try{
       const identity=await call(base,'/api/identity',{timeout:3000});
       if(identity?.service!=='acemusic')throw new Error('다른 프로그램이 포트를 사용 중입니다.');
@@ -176,8 +210,9 @@ export async function releaseAce({force=false}={}){
 }
 async function endService(current){
   try{await call(current.base,'/api/shutdown',{method:'POST',body:{},timeout:5000});}catch{}
-  const ended=await Promise.race([current.exited.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),current.ready?20000:4000))]);
-  if(!ended&&current.child.pid)await new Promise(resolve=>{const killer=spawn('taskkill.exe',['/PID',String(current.child.pid),'/T','/F'],{windowsHide:true,shell:false,stdio:'ignore'});killer.on('close',resolve);killer.on('error',resolve);});
+  const done=await Promise.race([current.exited.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),current.ready?20000:4000))]);
+  if(!done)await endTree(current.child);
+  if(process.platform==='darwin')await rm(pidFile(current.modelPath),{force:true}).catch(()=>{});
   await stripPcm(current.modelPath);
 }
 export const aceRunning=()=>!!service;
@@ -259,7 +294,7 @@ async function follow(current,id,{signal,onProgress,log,duration}){
   try{
     while(!['complete','failed','stopped'].includes(status)){
       if(signal?.aborted)throw new Error('작업이 취소되었습니다.');
-      if(current.child.exitCode!==null)throw new Error('ACE Music 서비스가 작업 중에 종료되었습니다.');
+      if(ended(current.child))throw new Error('ACE Music 서비스가 작업 중에 종료되었습니다.');
       const page=await call(current.base,`/api/sessions/${id}/events?since=${since}`,{signal});
       const events=page.events||[];let stage='';
       // The score stage sends one event per token (each with the whole score): pages of 256 follow at once.
@@ -359,7 +394,7 @@ async function pruneSessions(modelPath){
   await stripPcm(modelPath);
 }
 // Removes the records no song refers to (startup and after an install); a running service is left alone.
-export async function sweepAceSongs(modelPath){if(service)return;await pruneSessions(modelPath);}
+export async function sweepAceSongs(modelPath){if(service)return;await endLeftover(modelPath);await pruneSessions(modelPath);}
 /** Whether a song's generation record can still be retaken. */
 export async function aceSessionReady(modelPath,id){return !!id&&SESSION_ID.test(id)&&await stat(path.join(sessionDir(modelPath,id),'session.json')).then(info=>info.isFile(),()=>false);}
 /** Removes records of songs deleted for good (the service drops them from its library when it runs). */

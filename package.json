@@ -13,7 +13,8 @@
     "start": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/icons.mjs",
-    "package": "npm run build && npm run icons && electron-builder --win nsis --x64"
+    "package": "npm run build && npm run icons && electron-builder --win nsis --x64",
+    "package:mac": "npm run build && npm run icons && electron-builder --mac dmg --arm64"
   },
   "dependencies": {
     "music-metadata": "^12.0.0"
@@ -68,6 +69,25 @@
       "icon": "assets/icon.ico",
       "target": "nsis",
       "signAndEditExecutable": true
+    },
+    "mac": {
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.music",
+      "target": "dmg",
+      "minimumSystemVersion": "14.0",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "electronLanguages": [
+        "ko",
+        "en"
+      ],
+      "extendInfo": {
+        "NSRemovableVolumesUsageDescription": "외장 SSD에 저장한 음악 모델을 읽고 씁니다.",
+        "NSAppleEventsUsageDescription": "AI 에이전트 로그인 창을 터미널에서 엽니다."
+      }
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

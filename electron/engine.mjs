@@ -54,7 +54,7 @@ export async function engineStates(settings,runner) {
   const device=settings.stemDevice||profile.stemDevice;
   const deviceReady=device==='cuda'?!!probe.cuda:device==='mps'?!!probe.mps:device==='cpu'&&!!probe.modules?.torch;
   const stems=profile.supported&&!!probe.audio_separator&&deviceReady&&await exists(path.join(settings.modelPath,'stems',settings.stemModel||'model_bs_roformer_ep_317_sdr_12.9755.ckpt'));
-  const ace=enginesForPlatform().some(e=>e.id==='ace-music')?await inspectAce(settings):null,aceCover=ace&&await inspectAceCover(settings,ace);
+  const ace=enginesForPlatform().some(e=>e.id==='ace-music')?await inspectAce(settings):null,aceCover=ace&&enginesForPlatform().some(e=>e.id==='ace-cover')?await inspectAceCover(settings,ace):null;
   const missing=process.platform==='darwin'?'macOS용 모델과 Metal/MPS 실행 구성을 설치하세요.':'음악 엔진을 설치하면 함께 준비됩니다.';
   return [
     {id:'music',name:process.platform==='darwin'?'YuE2 / audio.cpp':'YuE2 / yue2.cpp',...native.music,capabilities:native.capabilities},
@@ -63,7 +63,8 @@ export async function engineStates(settings,runner) {
     checked.error?{id:'stems',name:'BS-RoFormer',available:false,status:'check-failed',detail:checked.detail||'',message:`${checked.error}${checked.detail?` (${checked.detail})`:''}. 시스템 재검사로 다시 확인하세요.`}
     :{id:'stems',name:'BS-RoFormer',available:stems,message:stems?`${device.toUpperCase()} 런타임과 모델 확인됨 · 청취 검증 별도`:missing},
     // Optional engines (installed separately) follow the required ones; `selected` marks the engine each role uses.
-    ...(ace?[{id:'music',engineId:'ace-music',name:'ACE Music V1 Flash',optional:true,...ace},{id:'cover',engineId:'ace-cover',name:'ACE Music V1 Flash Cover',optional:true,...aceCover}]:[])
+    ...(ace?[{id:'music',engineId:'ace-music',name:'ACE Music V1 Flash',optional:true,...ace}]:[]),
+    ...(aceCover?[{id:'cover',engineId:'ace-cover',name:'ACE Music V1 Flash Cover',optional:true,...aceCover}]:[])
   ].map(e=>({...e,engineId:e.engineId||defaultEngineSelection[e.id],status:e.status||(e.available?'ready':'not-installed')})).map(e=>({...e,selected:e.engineId===selectedEngineId(settings,e.id)}));
 }
 // The state of the engine a role uses (the selected one), for checks before queueing work.

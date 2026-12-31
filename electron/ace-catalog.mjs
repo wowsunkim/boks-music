@@ -3,7 +3,7 @@
 // licence asks for a visible 'ACE Music' link where music is made or played (shown in the sidebar while the
 // engine is installed).
 import path from 'node:path';
-export const aceCatalog=Object.freeze({
+const windows=Object.freeze({
   version:'0.1.2',
   program:{url:'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.1.2/acemusic-windows-amd64.zip',sha256:'94ade24914336d7b724b71d5c79c3fd58ea8a347d3b7f499ef311661af925288',bytes:4157744,executable:'acemusic.exe'},
   // The model folders the NVIDIA configuration loads (acemusic download picks them for this PC; ~8.7 GB). Language model:
@@ -17,12 +17,27 @@ export const aceCatalog=Object.freeze({
   // its deeper Mamba tables are removed after installing, see ace-installer.mjs), so the engine folder itself may be at most this long (tests/ace-engine.test.mjs).
   maxEngineRootLength:75,
 });
-// Short folder names on purpose (see maxEngineRootLength).
+// Apple silicon runs the official MLX engine. 0.2.2 speaks the same service API as 0.1.2 and is the first release that
+// loads the text encoders only while they are needed (about 2.8 GB less unified memory).
+const mac=Object.freeze({
+  version:'0.2.2',
+  program:{url:'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.2.2/acemusic-darwin-arm64.tar.gz',sha256:'85a701a8e9779689f9b4cc143eae7b4228bfeaab29d1a20aead50b952e9e253e',bytes:4808604,executable:'acemusic'},
+  // What `acemusic download` picks for MLX at 4 bits; bytes is the total it reports.
+  models:{repository:windows.models.repository,revision:windows.models.revision,folders:['dit','decoder','drafter'],languageModel:/^lm-mlx-4bit$/,bytes:10867199150},
+  serviceArgs:['--bits','4'],
+  link:windows.link,
+  minimumMemoryGB:24,runtimeGB:2,modelGB:11,requiredDiskGB:13,
+});
+export const aceCatalogFor=platform=>platform==='darwin'?mac:windows;
+export const aceCatalog=aceCatalogFor(process.platform);
+// Short folder names on purpose (see maxEngineRootLength). On a Mac `v` links to the environment `acemusic setup` made.
 export const aceRoots=modelPath=>{
   const root=path.join(modelPath,'ace'),at=(...parts)=>path.join(root,...parts);
-  return {root,executable:at('acemusic.exe'),receipt:at('install-state.json'),runtime:at('r'),venv:at('v'),python:at('v','Scripts','python.exe'),pythons:at('py'),cache:at('c'),uvCache:at('uvc'),config:at('cfg'),data:at('d'),home:at('home'),temp:at('tmp'),songs:at('s'),models:path.join(modelPath,'models','ace-music')};
+  if(process.platform==='darwin')return {...folders(at,modelPath),root,executable:at('acemusic'),python:at('v','bin','python')};
+  return {...folders(at,modelPath),root,executable:at('acemusic.exe'),python:at('v','Scripts','python.exe')};
 };
-export const acePathProblem=modelPath=>path.resolve(modelPath).length>aceCatalog.maxEngineRootLength
+const folders=(at,modelPath)=>({receipt:at('install-state.json'),runtime:at('r'),venv:at('v'),pythons:at('py'),cache:at('c'),uvCache:at('uvc'),config:at('cfg'),data:at('d'),home:at('home'),temp:at('tmp'),songs:at('s'),models:path.join(modelPath,'models','ace-music')});
+export const acePathProblem=modelPath=>process.platform==='win32'&&path.resolve(modelPath).length>aceCatalog.maxEngineRootLength
   ?`엔진 폴더 경로가 너무 깁니다 (${path.resolve(modelPath).length}자, 최대 ${aceCatalog.maxEngineRootLength}자). Windows 경로 길이 제한 때문에 ACE Music이 동작하지 않습니다. 앱 폴더를 더 짧은 위치(예: D:\\Boks Music)로 옮긴 뒤 다시 시도하세요.`:'';
 // Every location ACE, uv, Python, Hugging Face, vLLM and the CUDA libraries would otherwise put in the user
 // profile lives in the engine folder. vLLM's newer AOT compile cache nests too deep for MAX_PATH; the older
