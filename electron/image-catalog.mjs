@@ -15,6 +15,7 @@ export const IMAGE_ENGINE_BUILDS={
   'win-cpu':{label:'CPU',platform:'win32',arch:'x64',assets:[asset('sd-master-1b0ba10-bin-win-cpu-x64.zip',17543461,'39c2ea1cc03f697864c858ad0b22b9b8ce62f945ba428e8596a814527e6db6fb')]},
   'mac-metal':{label:'Apple Metal',platform:'darwin',arch:'arm64',assets:[asset('sd-master-1b0ba10-bin-Darwin-macOS-26.6.2-arm64.zip',35158090,'72c18ca1ba4177ca77cd288a9cb1e0f78d63ad3bde4b91fd7c84f3f4187b5761')]},
 };
+const MAC_IMAGE_ENGINE_MIN=26;
 const hf=(repo,file,bytes,sha256,folder)=>({filename:file.split('/').pop(),url:`${HF}/${repo}/resolve/main/${file}`,bytes,sha256,folder});
 // Qwen3-4B text encoder: the identical file (same SHA-256) is used by both families, so it is shared.
 const TEXT_ENCODERS={
@@ -60,6 +61,9 @@ const number=value=>{const parsed=parseFloat(String(value??'').replace(/,/g,''))
 export function imageEngineBuild(system={}){
   // gpuVendor can be '확인 불가' for AMD/Intel on Windows: the GPU name decides then.
   const platform=system.platform||process.platform,arch=system.arch||process.arch,vendor=`${system.gpuVendor||''} ${system.gpu||''}`.toLowerCase();
+  // The prebuilt Mac engine is linked for macOS 26 and later (LC_BUILD_VERSION minos 26.0): older systems cannot start it.
+  const macMajor=parseInt(system.macOSVersion,10);
+  if(platform==='darwin'&&arch==='arm64'&&!system.translated&&macMajor<MAC_IMAGE_ENGINE_MIN)return {id:null,reason:`로컬 이미지 엔진은 macOS ${MAC_IMAGE_ENGINE_MIN} 이상에서 사용할 수 있습니다. 현재 macOS ${system.macOSVersion}입니다. 앨범아트는 이미지 업로드로 넣을 수 있습니다.`};
   if(platform==='darwin')return arch==='arm64'&&!system.translated?{id:'mac-metal',...IMAGE_ENGINE_BUILDS['mac-metal']}:{id:null,reason:'Intel Mac(또는 Rosetta 실행)용 이미지 엔진 실행 파일이 제공되지 않습니다.'};
   if(platform!=='win32')return {id:null,reason:'현재 운영체제는 지원하지 않습니다.'};
   if(arch!=='x64')return {id:null,reason:'Windows x64에서만 이미지 엔진 실행 파일이 제공됩니다.'};
