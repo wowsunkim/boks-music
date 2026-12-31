@@ -7,7 +7,7 @@
 | 항목 | 내용 |
 |---|---|
 | 운영체제 | Windows 10/11 (NVIDIA GPU 필요) · macOS 14 이상, Apple Silicon (Metal) |
-| Node.js | 22.12 이상 |
+| Node.js | 22.12 이상 (소스에서 실행하거나 빌드할 때) |
 | 메모리 | Windows: RAM 16GB 이상, 음악 모델 구성에 따라 NVIDIA VRAM 6GB 이상 · macOS: 통합 메모리 16GB 이상 (24GB 이상 권장) |
 | 디스크 | 음악 엔진 구성에 따라 Windows 48~69GB 이상, macOS 13~25GB 이상 여유 공간 |
 | AI 에이전트(선택) | 구독 계정으로 로그인한 Claude Code CLI 또는 Codex CLI |
@@ -23,9 +23,18 @@ npm start
 
 ## 맥에 설치하기
 
-Apple Silicon(M 시리즈) 맥용입니다. 미리 빌드한 앱은 배포하지 않으므로 소스에서 직접 빌드합니다. Node.js 22.12 이상과 Git이 필요합니다.
+Apple Silicon(M 시리즈) 맥용 비공식 버전입니다. 원작자가 배포하는 버전이 아닙니다.
 
-### 1. 앱 빌드와 설치
+### 1. 앱 설치
+
+1. [릴리스 페이지](https://github.com/wowsunkim/boks-music/releases)에서 최신 맥 버전의 `mac-arm64.dmg` 파일을 받아 엽니다.
+2. **Boks Music**을 응용 프로그램 폴더로 옮기고 실행합니다.
+3. Apple 공증을 받지 않은 앱이라 처음에는 실행이 차단됩니다. 출처를 믿을 수 있다면 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르세요.
+
+<details>
+<summary>소스에서 직접 빌드하기</summary>
+
+Node.js 22.12 이상과 Git이 필요합니다.
 
 ```bash
 git clone -b mac-arm64 https://github.com/wowsunkim/boks-music.git
@@ -35,10 +44,9 @@ npm run package:mac
 open release
 ```
 
-1. 열린 폴더에서 `Boks Music-<버전>-mac-arm64.dmg`를 엽니다.
-2. **Boks Music**을 응용 프로그램 폴더로 옮긴 뒤 실행합니다.
+열린 폴더의 `Boks Music-<버전>-mac-arm64.dmg`로 설치합니다. 직접 빌드한 맥에서는 차단 없이 열립니다.
 
-직접 빌드한 맥에서는 바로 열립니다. 이 앱은 Apple 공증을 받지 않아, DMG를 다른 맥으로 보내면 처음 실행할 때 차단될 수 있습니다. 출처를 믿을 수 있는 파일이라면 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르세요.
+</details>
 
 ### 2. 모델 저장 위치 정하기 (선택)
 
