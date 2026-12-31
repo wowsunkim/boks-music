@@ -25,6 +25,9 @@ npm start
 
 Apple Silicon(M 시리즈) 맥용 비공식 버전입니다. 원작자가 배포하는 버전이 아닙니다.
 
+- [사용법 매뉴얼](docs/mac/manual.md): 곡 만들기부터 영상까지의 사용법과 실제 활용 사례
+- [맥 버전 PRD](docs/mac/PRD.md): 기능별 확인 상태, 구조, 측정 결과, 남은 위험
+
 ### 1. 앱 설치
 
 1. [릴리스 페이지](https://github.com/wowsunkim/boks-music/releases)에서 최신 맥 버전의 `mac-arm64.dmg` 파일을 받아 엽니다.
